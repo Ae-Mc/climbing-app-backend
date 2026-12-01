@@ -152,7 +152,10 @@ async def update_route(
     response_model=RouteReadWithAll,
     status_code=201,
     name="routes:new",
-    responses=responses.UNAUTHORIZED.docs(),
+    responses={
+        **responses.UNAUTHORIZED.docs(),
+        **responses.TOURIST_ROUTE_CREATION_DENIED.docs(),
+    },
 )
 async def create_route(
     request: Request,
@@ -166,6 +169,8 @@ async def create_route(
     session: AsyncSession = Depends(get_async_session),
 ):
     "Создание трассы"
+    if user.is_tourist:
+        raise responses.TOURIST_ROUTE_CREATION_DENIED.exception()
     try:
         route_instance = RouteCreate(
             name=name,

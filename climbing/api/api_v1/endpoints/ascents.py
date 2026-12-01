@@ -7,9 +7,11 @@ from sqlalchemy.sql.selectable import Select
 from sqlmodel import col
 
 from climbing.core.responses import ID_NOT_FOUND, UNAUTHORIZED
-from climbing.core.security import current_active_user
+from climbing.core.security import current_active_user, optional_user
+from climbing.core.tourist_visibility import may_view_tourists
 from climbing.crud import ascent as crud_ascent
 from climbing.crud import route as crud_route
+from climbing.crud.tourist_visibility import ascent_user_is_tourist
 from climbing.db.models.ascent import Ascent, AscentCreate
 from climbing.db.models.user import User
 from climbing.db.session import get_async_session
@@ -24,11 +26,14 @@ router = APIRouter()
 async def ascents(
     request: Request,
     filter: AscentsFilter = Depends(),
+    viewer: User | None = Depends(optional_user),
     session: AsyncSession = Depends(get_async_session),
 ):
     """Получение списка всех подъёмов"""
 
     def query_modifier(query: Select[tuple[Ascent]]) -> Select[tuple[Ascent]]:
+        if not may_view_tourists(viewer):
+            query = query.where(ascent_user_is_tourist(False))
         if filter.date_from is not None:
             query = query.where(col(Ascent.date) > filter.date_from)
         if filter.is_flash is not None:
@@ -52,10 +57,13 @@ async def ascents(
     return _ascents
 
 
-@router.get("/recent", response_model=list[AscentReadWithAll], name="ascents:recent")
+@router.get(
+    "/recent", response_model=list[AscentReadWithAll], name="ascents:recent"
+)
 async def recent_ascents(
     request: Request,
     session: AsyncSession = Depends(get_async_session),
+    viewer: User | None = Depends(optional_user),
 ):
     """Получение списка недавних подъёмов"""
 
@@ -66,6 +74,7 @@ async def recent_ascents(
             sort_by_date=Order.DESCENDING,
         ),
         session=session,
+        viewer=viewer,
     )
 
 
@@ -110,10 +119,13 @@ async def ascent(
     request: Request,
     session: AsyncSession = Depends(get_async_session),
     ascent_id: UUID4 = Path(...),
+    viewer: User | None = Depends(optional_user),
 ):
     """Получение подъёма по ID"""
     _ascent = await crud_ascent.get(session, ascent_id)
-    if _ascent is None:
+    if _ascent is None or (
+        not may_view_tourists(viewer) and _ascent.user.is_tourist
+    ):
         raise ID_NOT_FOUND.exception()
     _ascent.set_absolute_image_urls(request)
     return _ascent
