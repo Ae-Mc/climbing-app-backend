@@ -47,6 +47,7 @@ ACCESS_DENIED = ResponseModel(
     "You are not owner of this object",
     ErrorModel(detail="You are not owner of this object"),
 )
+TOURIST_ROUTE_CREATION_DENIED = ResponseModel(403, "Tourists cannot create routes")
 SUPERUSER_REQUIRED = ResponseModel(
     403, "Not a superuser", ErrorModel(detail="You are not a superuser")
 )

@@ -13,7 +13,7 @@ from sqlmodel import col
 from climbing.core.score_maps import category_to_score_map, place_to_score_map
 from climbing.crud import ascent as crud_ascent
 from climbing.crud import competition_participant as crud_competition_participant
-from climbing.crud.tourist_visibility import visible_ascent_clause
+from climbing.crud.tourist_visibility import ascent_user_is_tourist
 from climbing.db.models.ascent import Ascent
 from climbing.db.models.competition import Competition
 from climbing.db.models.competition_participant import CompetitionParticipant
@@ -343,15 +343,9 @@ class RatingCalculator:
         if self._filter_params is None:
             return query
         tourist_filter = self._filter_params.is_tourist
-        if tourist_filter is False:
-            return query.where(visible_ascent_clause(include_tourists=False))
-        if tourist_filter is True:
-            return query.where(
-                col(Ascent.user_id).in_(
-                    select(User.id).where(col(User.is_tourist).is_(True))
-                )
-            )
-        return query
+        if tourist_filter is None:
+            return query
+        return query.where(ascent_user_is_tourist(tourist_filter))
 
     def _filtered_query(self, query: Select) -> Select:
         if self._filter_params:

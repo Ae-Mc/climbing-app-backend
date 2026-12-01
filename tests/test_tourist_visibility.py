@@ -32,14 +32,11 @@ with patch.dict(
 ):
     from climbing.api.api_v2.endpoints.rating import ascents as rating_ascents
     from climbing.api.api_v1.endpoints.routes import router as routes_router
-    from climbing.core.security import optional_user
+    from climbing.core.security import current_active_user
     from climbing.db.session import get_async_session
     from climbing.core.tourist_visibility import rating_tourist_filter
     from climbing.core.user_manager import UserManager
-    from climbing.crud.tourist_visibility import (
-        visible_ascent_clause,
-        visible_route_clause,
-    )
+    from climbing.crud.tourist_visibility import ascent_user_is_tourist
     from climbing.db.models import Ascent, Route, User
     from climbing.db.user_database import UserDatabase
     from climbing.schemas.base_read_classes import UserRead
@@ -107,31 +104,14 @@ class TouristVisibilityTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
 
     async def test_visibility_matrix(self):
-        for viewer, expected_routes, expected_ascents in [
-            (None, 1, 1),
-            (self.regular, 1, 1),
-            (self.tourist, 2, 4),
+        for viewer, expected_ascents in [
+            (None, 2), (self.regular, 2), (self.tourist, 4)
         ]:
             include = viewer is not None and viewer.is_tourist
-            routes = (
-                (
-                    await self.session.execute(
-                        select(Route).where(visible_route_clause(include))
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            ascents = (
-                (
-                    await self.session.execute(
-                        select(Ascent).where(visible_ascent_clause(include))
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            self.assertEqual(len(routes), expected_routes)
+            query = select(Ascent)
+            if not include:
+                query = query.where(ascent_user_is_tourist(False))
+            ascents = (await self.session.execute(query)).scalars().all()
             self.assertEqual(len(ascents), expected_ascents)
             for only_tourists in [False, True]:
                 expected = (True if only_tourists else None) if include else False
@@ -139,7 +119,7 @@ class TouristVisibilityTests(unittest.IsolatedAsyncioTestCase):
                     rating_tourist_filter(viewer, only_tourists), expected
                 )
 
-    async def test_route_http_visibility(self):
+    async def test_route_visibility_and_creation_permissions(self):
         app = FastAPI()
         app.include_router(routes_router, prefix="/routes")
 
@@ -150,21 +130,30 @@ class TouristVisibilityTests(unittest.IsolatedAsyncioTestCase):
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
-            for viewer in [None, self.regular, self.tourist]:
-                app.dependency_overrides[optional_user] = lambda: viewer
-                listing = await client.get("/routes")
-                self.assertEqual(listing.status_code, 200)
-                self.assertEqual(
-                    len(listing.json()), 2 if viewer is self.tourist else 1
-                )
-                detail = await client.get(f"/routes/{self.routes[1].id}")
-                self.assertEqual(
-                    detail.status_code, 200 if viewer is self.tourist else 404
-                )
+            listing = await client.get("/routes")
+            self.assertEqual(listing.status_code, 200)
+            self.assertEqual(len(listing.json()), 2)
+            detail = await client.get(f"/routes/{self.routes[1].id}")
+            self.assertEqual(detail.status_code, 200)
+
+            data = {
+                "name": "New route",
+                "category": "6a",
+                "mark_color": "blue",
+                "creation_date": "2026-01-01",
+            }
+            app.dependency_overrides[current_active_user] = lambda: self.tourist
+            denied = await client.post("/routes", data=data)
+            self.assertEqual(denied.status_code, 403)
+            app.dependency_overrides[current_active_user] = lambda: self.regular
+            with patch("climbing.crud.crud_route.FileStorage"):
+                created = await client.post("/routes", data=data)
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(len((await client.get("/routes")).json()), 3)
 
     async def test_rating_modes(self):
         for mode, expected_users, expected_ascents in [
-            (False, {self.regular.id}, 1),
+            (False, {self.regular.id}, 2),
             (True, {self.tourist.id}, 2),
             (None, {self.regular.id, self.tourist.id}, 2),
         ]:
@@ -175,11 +164,9 @@ class TouristVisibilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({s.user.id for s in calc.scores}, expected_users)
             for score in calc.scores:
                 self.assertEqual(len(score.ascents), expected_ascents)
-                if mode is False:
-                    self.assertEqual(score.ascents[0].route.id, self.routes[0].id)
 
-    async def test_v2_hides_tourist_routes(self):
-        for viewer, count in [(None, 1), (self.regular, 1), (self.tourist, 2)]:
+    async def test_v2_includes_routes_by_any_author(self):
+        for viewer in [None, self.regular, self.tourist]:
             result = await rating_ascents(
                 request=self.request,
                 session=self.session,
@@ -189,9 +176,7 @@ class TouristVisibilityTests(unittest.IsolatedAsyncioTestCase):
                 viewer=viewer,
                 user_manager=self.manager,
             )
-            self.assertEqual(len(result), count)
-            if count == 1:
-                self.assertEqual(result[0].route.id, self.routes[0].id)
+            self.assertEqual({a.route.id for a in result}, {r.id for r in self.routes})
 
     async def test_v2_missing_and_hidden_users_share_error(self):
         for user_id in [uuid4(), self.tourist.id]:
