@@ -7,6 +7,7 @@ from minio import Minio
 from climbing.core import responses
 from climbing.core.config import settings
 from climbing.core.security import current_user
+from climbing.util.images import compress_image
 
 router = APIRouter()
 
@@ -21,8 +22,7 @@ router = APIRouter()
     },
 )
 async def add_file(file: UploadFile) -> str:
-    if file.content_type is None or file.size is None:
-        raise responses.INCOMPLETE_FILE_SENT.exception()
+    data, length = compress_image(file)
     client = Minio(
         endpoint=settings.MINIO_HOST,
         access_key=settings.MINIO_ACCESS_KEY,
@@ -31,14 +31,15 @@ async def add_file(file: UploadFile) -> str:
         cert_check=False,
     )
     uuid = uuid4()
-    filename = "routes_images/" + uuid.hex
+    filename = "routes_images/" + uuid.hex + ".jpg"
     if not client.bucket_exists(settings.MINIO_BUCKET_NAME):
         client.make_bucket(settings.MINIO_BUCKET_NAME)
     client.put_object(
         bucket_name=settings.MINIO_BUCKET_NAME,
-        content_type=file.content_type,
+        content_type="image/jpeg",
         object_name=filename,
-        data=file.file,
-        length=file.size,
+        data=data,
+        length=length,
+        metadata={"Cache-Control": "public, max-age=31536000, immutable"},
     )
     return f"{settings.MINIO_BUCKET_NAME}/{filename}"

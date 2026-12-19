@@ -1,11 +1,10 @@
-from mimetypes import guess_extension
 from uuid import uuid4
 
 from fastapi import Header, HTTPException, UploadFile, status
 from minio import Minio, S3Error
 
-from climbing.core import responses
 from climbing.core.config import settings
+from climbing.util.images import compress_image
 
 
 class FileStorage:  # pylint: disable=too-few-public-methods
@@ -29,22 +28,17 @@ class FileStorage:  # pylint: disable=too-few-public-methods
             file (UploadFile): file
         Returns:
             str: filename of created file inside bucket
-        Raises:
-            INCOMPLETE_FILE_SENT: if file.content_type or file.size is None
         """
-        if file.content_type is None or file.size is None:
-            raise responses.INCOMPLETE_FILE_SENT.exception()
+        data, length = compress_image(file)
         uuid = uuid4()
-        filename = f"{prefix}{uuid.hex}"
-        extension = guess_extension(file.content_type.split(";")[0].strip())
-        if extension is not None:
-            filename += extension
+        filename = f"{prefix}{uuid.hex}.jpg"
         self.client.put_object(
             bucket_name=settings.MINIO_BUCKET_NAME,
-            content_type=file.content_type,
+            content_type="image/jpeg",
             object_name=filename,
-            data=file.file,
-            length=file.size,
+            data=data,
+            length=length,
+            metadata={"Cache-Control": "public, max-age=31536000, immutable"},
         )
         return filename
 
@@ -72,6 +66,5 @@ def multipart_form_data(content_type: str = Header(...)):
     if content_type != "multipart/form-data":
         raise HTTPException(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            f"Unsupported media type: {content_type}."
-            " It must be multipart/form-data",
+            f"Unsupported media type: {content_type}. It must be multipart/form-data",
         )
