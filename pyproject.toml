@@ -12,6 +12,7 @@ dependencies = [
     "fastapi-users-db-sqlmodel @ git+https://github.com/Ae-Mc/fastapi-users-db-sqlmodel@add-refresh-token",
     "fastapi-versionizer==4.0.1",
     "minio==7.2.8",
+    "Pillow==13.0.0",
     "pydantic==2.6.4",
     "pydantic-settings==2.2.1",
     "python-dateutil==2.9.0.post0",

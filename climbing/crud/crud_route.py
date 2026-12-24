@@ -1,6 +1,6 @@
+import logging
 from typing import Any, Sequence
 
-from fastapi import UploadFile
 from pydantic import UUID4
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -9,6 +9,18 @@ from climbing.api.deps import FileStorage
 from climbing.db.models import Route, RouteCreate, RouteImage, RouteUpdate
 
 from .base import CRUDBase
+
+
+logger = logging.getLogger(__name__)
+
+
+def _remove_images(storage: FileStorage, urls: list[str]) -> None:
+    for url in urls:
+        try:
+            storage.remove(url)
+        except Exception:
+            # Cleanup must not mask a failed upload or undo a successful update.
+            logger.exception("Could not remove route image %s", url)
 
 
 class CRUDRoute(CRUDBase[Route, RouteCreate, RouteUpdate]):
@@ -41,29 +53,32 @@ class CRUDRoute(CRUDBase[Route, RouteCreate, RouteUpdate]):
         if isinstance(new_entity, RouteUpdate):
             update_data = new_entity.model_dump(exclude={"images": True})
             images = new_entity.images
-        elif isinstance(new_entity, dict):
-            update_data = new_entity
-            images: list[UploadFile] = update_data.pop("images", None)
-        db_entity = await super().update(
-            session, db_entity=db_entity, new_entity=update_data
-        )
-        # TODO: rework image adding in API
-        storage = FileStorage()
-        for image in db_entity.images:
-            await session.delete(image)
-            if storage.exists(image.url):
-                storage.remove(image.url)
-        db_entity.images.clear()
+        else:
+            update_data = new_entity.copy()
+            images = update_data.pop("images")
 
-        for image in images:
-            db_entity.images.append(
-                RouteImage(
-                    url=storage.save(image, prefix="routes_images/"),
-                    route_id=db_entity.id,
-                )
-            )
-        session.add(db_entity)
-        await session.commit()
+        storage = FileStorage()
+        old_urls = [image.url for image in db_entity.images]
+        new_urls: list[str] = []
+        try:
+            # Keep the original route intact until all uploads have succeeded.
+            for image in images:
+                new_urls.append(storage.save_image(image, prefix="routes_images/"))
+
+            db_entity.sqlmodel_update(update_data)
+            for image in db_entity.images:
+                await session.delete(image)
+            db_entity.images = [
+                RouteImage(url=url, route_id=db_entity.id) for url in new_urls
+            ]
+            session.add(db_entity)
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            _remove_images(storage, new_urls)
+            raise
+
+        _remove_images(storage, old_urls)
         result = await self.get(session, db_entity.id)
         assert result is not None
         return result
@@ -79,7 +94,7 @@ class CRUDRoute(CRUDBase[Route, RouteCreate, RouteUpdate]):
         for image in entity.images:
             images.append(
                 RouteImage(
-                    url=storage.save(image, prefix="routes_images/"),
+                    url=storage.save_image(image, prefix="routes_images/"),
                     route_id=route_instance.id,
                 )
             )

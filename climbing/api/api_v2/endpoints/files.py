@@ -1,9 +1,7 @@
-from uuid import uuid4
-
 from fastapi import APIRouter, Depends, UploadFile
 from fastapi_versionizer import api_version
-from minio import Minio
 
+from climbing.api.deps import FileStorage
 from climbing.core import responses
 from climbing.core.config import settings
 from climbing.core.security import current_user
@@ -23,22 +21,9 @@ router = APIRouter()
 async def add_file(file: UploadFile) -> str:
     if file.content_type is None or file.size is None:
         raise responses.INCOMPLETE_FILE_SENT.exception()
-    client = Minio(
-        endpoint=settings.MINIO_HOST,
-        access_key=settings.MINIO_ACCESS_KEY,
-        secret_key=settings.MINIO_SECRET_KEY,
-        secure=False,
-        cert_check=False,
-    )
-    uuid = uuid4()
-    filename = "routes_images/" + uuid.hex
-    if not client.bucket_exists(settings.MINIO_BUCKET_NAME):
-        client.make_bucket(settings.MINIO_BUCKET_NAME)
-    client.put_object(
-        bucket_name=settings.MINIO_BUCKET_NAME,
-        content_type=file.content_type,
-        object_name=filename,
-        data=file.file,
-        length=file.size,
-    )
+    storage = FileStorage()
+    if file.content_type.lower().startswith("image/"):
+        filename = storage.save_image(file, prefix="routes_images/")
+    else:
+        filename = storage.save(file, prefix="routes_images/")
     return f"{settings.MINIO_BUCKET_NAME}/{filename}"

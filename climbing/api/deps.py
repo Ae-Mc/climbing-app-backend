@@ -1,4 +1,5 @@
 from mimetypes import guess_extension
+from typing import BinaryIO
 from uuid import uuid4
 
 from fastapi import Header, HTTPException, UploadFile, status
@@ -6,6 +7,7 @@ from minio import Minio, S3Error
 
 from climbing.core import responses
 from climbing.core.config import settings
+from climbing.util.images import compress_image
 
 
 class FileStorage:  # pylint: disable=too-few-public-methods
@@ -23,28 +25,45 @@ class FileStorage:  # pylint: disable=too-few-public-methods
             self.client.make_bucket(settings.MINIO_BUCKET_NAME)
 
     def save(self, file: UploadFile, prefix: str = "") -> str:
-        """Saves file and returns path to it (join(root, generated_filename))
-
-        Params:
-            file (UploadFile): file
-        Returns:
-            str: filename of created file inside bucket
-        Raises:
-            INCOMPLETE_FILE_SENT: if file.content_type or file.size is None
-        """
+        """Store the original bytes and return the object name."""
         if file.content_type is None or file.size is None:
             raise responses.INCOMPLETE_FILE_SENT.exception()
-        uuid = uuid4()
-        filename = f"{prefix}{uuid.hex}"
-        extension = guess_extension(file.content_type.split(";")[0].strip())
-        if extension is not None:
-            filename += extension
-        self.client.put_object(
-            bucket_name=settings.MINIO_BUCKET_NAME,
-            content_type=file.content_type,
-            object_name=filename,
+        mime_type = file.content_type.partition(";")[0].strip()
+        file.file.seek(0)
+        return self._put_object(
+            filename=f"{prefix}{uuid4().hex}{guess_extension(mime_type) or ''}",
             data=file.file,
             length=file.size,
+            content_type=file.content_type,
+        )
+
+    def save_image(self, file: UploadFile, prefix: str = "") -> str:
+        """Compress an image to JPEG and return the object name."""
+        data, length = compress_image(file)
+        return self._put_object(
+            filename=f"{prefix}{uuid4().hex}.jpg",
+            data=data,
+            length=length,
+            content_type="image/jpeg",
+            metadata={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
+
+    def _put_object(
+        self,
+        *,
+        filename: str,
+        data: BinaryIO,
+        length: int,
+        content_type: str,
+        metadata: dict[str, str] | None = None,
+    ) -> str:
+        self.client.put_object(
+            bucket_name=settings.MINIO_BUCKET_NAME,
+            object_name=filename,
+            data=data,
+            length=length,
+            content_type=content_type,
+            metadata=metadata,
         )
         return filename
 
@@ -72,6 +91,5 @@ def multipart_form_data(content_type: str = Header(...)):
     if content_type != "multipart/form-data":
         raise HTTPException(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            f"Unsupported media type: {content_type}."
-            " It must be multipart/form-data",
+            f"Unsupported media type: {content_type}. It must be multipart/form-data",
         )
