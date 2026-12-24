@@ -63,7 +63,7 @@ class CRUDRoute(CRUDBase[Route, RouteCreate, RouteUpdate]):
         try:
             # Keep the original route intact until all uploads have succeeded.
             for image in images:
-                new_urls.append(storage.save(image, prefix="routes_images/"))
+                new_urls.append(storage.save_image(image, prefix="routes_images/"))
 
             db_entity.sqlmodel_update(update_data)
             for image in db_entity.images:
@@ -94,7 +94,7 @@ class CRUDRoute(CRUDBase[Route, RouteCreate, RouteUpdate]):
         for image in entity.images:
             images.append(
                 RouteImage(
-                    url=storage.save(image, prefix="routes_images/"),
+                    url=storage.save_image(image, prefix="routes_images/"),
                     route_id=route_instance.id,
                 )
             )
